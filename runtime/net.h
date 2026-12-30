@@ -117,6 +117,7 @@ int net_unreachable(void);           /* asked for, but the relay has not answere
 /* The launcher's Host / Join, and what its notices need (net_relay.c). */
 int net_private_play(void);          /* 0 none, 1 Host, 2 Join (SSBU_PRIVATE_PLAY: host, or a room code) */
 int net_private_lobby(void);         /* that room is in an official lobby (its code holds the region, no address) */
+int net_peer_name(char *out, size_t cap);   /* first other player's name in the private room (1 if known) */
 int net_share_code(char out[12]);    /* a hosted room's code: 0 none yet, 1 for the internet, 2 for this network only */
 enum { NET_JOIN_TRYING, NET_JOIN_JOINED, NET_JOIN_UNREACHABLE, NET_JOIN_REFUSED };
 int net_join_state(char *why, size_t n);
