@@ -1847,11 +1847,11 @@ static class Program
         Check(PrivatePlay.IsLobbyRoom("E2ABC-DEFGN") && PrivatePlay.IsLobbyRoom("n7km0-tq31w") && PrivatePlay.IsLobbyRoom("S9ZZ0 Y4HW1"), "lobby room: a code of each region is one, however it is typed");
         Check(ServerRegion.All.All(r => Enumerable.Range(0, 200).All(_ => PrivatePlay.NewLobbyRoom(r) is { Length: 11 } made && PrivatePlay.IsLobbyRoom(made) && !PrivatePlay.ReadRoomCode(made, out var _, out var _) && PrivatePlay.FindCode("join me: " + made.ToLowerInvariant() + "!") == made)), "lobby room: a new code is found in a message and is no address");
         Check(!PrivatePlay.IsLobbyRoom("3Z000-03F43") && !PrivatePlay.IsLobbyRoom("E2ABC-DEFGZ") && !PrivatePlay.IsLobbyRoom("STRAWBERRY") && !PrivatePlay.IsLobbyRoom("") && !PrivatePlay.IsLobbyRoom(null), "lobby room: an address's code, a letter wrong, a word and nothing are none");
-        // Verify AskLobbyRoomAsync against a local loopback UDP mock lobby (empty, active, unauthorized, and T_LEAVE cleanup).
+        // Verify AskLobbyRoomAsync against a local loopback UDP mock lobby (v2/v3 active, empty, unauthorized, timeout, and T_LEAVE cleanup).
         {
             using var mock = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
             int mockPort = ((IPEndPoint)mock.Client.LocalEndPoint).Port;
-            int mode = 0; // 0 = empty (codePlayers=1), 1 = active (codePlayers=2), 2 = unauthorized (R_ACCOUNT)
+            int mode = 0; // 0 = empty, 1 = active v2 host, 2 = unauthorized (R_ACCOUNT), 3 = timeout, 4 = active v3 host
             int leaves = 0;
             var cts = new CancellationTokenSource();
             _ = Task.Run(async () =>
@@ -1862,32 +1862,41 @@ static class Program
                     try { r = await mock.ReceiveAsync(cts.Token); } catch { break; }
                     var b = r.Buffer;
                     if (b.Length < 12 || b[0] != 'S' || b[1] != 'N') continue;
-                    byte type = b[3];
+                    byte ver = b[2], type = b[3];
                     if (type == 1) // T_JOIN
                     {
                         if (mode == 3) continue;
                         if (mode == 2)
                         {
-                            var rej = new byte[20]; rej[0] = (byte)'S'; rej[1] = (byte)'N'; rej[2] = b[2]; rej[3] = 3;
+                            var rej = new byte[20]; rej[0] = (byte)'S'; rej[1] = (byte)'N'; rej[2] = ver; rej[3] = 3;
                             Buffer.BlockCopy(b, 4, rej, 4, 8); rej[12] = 7; // R_ACCOUNT
                             await mock.SendAsync(rej, rej.Length, r.RemoteEndPoint);
                         }
                         else
                         {
-                            var w = new byte[26]; w[0] = (byte)'S'; w[1] = (byte)'N'; w[2] = b[2]; w[3] = 2;
+                            var w = new byte[26]; w[0] = (byte)'S'; w[1] = (byte)'N'; w[2] = ver; w[3] = 2;
                             Buffer.BlockCopy(b, 4, w, 4, 8); w[12] = 10; w[13] = 13; w[14] = 0; w[15] = 2;
-                            w[16] = 0x42; w[24] = 0x1d;
+                            w[16] = 0x42; w[24] = ver == 3 ? (byte)0x1d : (byte)0x01;
                             await mock.SendAsync(w, w.Length, r.RemoteEndPoint);
                         }
                     }
                     else if (type == 4) // T_PING
                     {
-                        var pong = new byte[21]; pong[0] = (byte)'S'; pong[1] = (byte)'N'; pong[2] = b[2]; pong[3] = 5;
-                        Buffer.BlockCopy(b, 12, pong, 4, 8);
-                        int players = mode == 1 ? 2 : 1;
-                        pong[13] = 12; pong[15] = 4; // Other players and rooms have different codes.
-                        pong[20] = (byte)players;
-                        await mock.SendAsync(pong, pong.Length, r.RemoteEndPoint);
+                        if (ver == 2)
+                        {
+                            var pong = new byte[17]; pong[0] = (byte)'S'; pong[1] = (byte)'N'; pong[2] = 2; pong[3] = 5;
+                            Buffer.BlockCopy(b, 12, pong, 4, 8);
+                            pong[13] = (byte)(mode == 1 ? 2 : 1);
+                            await mock.SendAsync(pong, pong.Length, r.RemoteEndPoint);
+                        }
+                        else
+                        {
+                            var pong = new byte[21]; pong[0] = (byte)'S'; pong[1] = (byte)'N'; pong[2] = 3; pong[3] = 5;
+                            Buffer.BlockCopy(b, 12, pong, 4, 8);
+                            pong[13] = 12; pong[15] = 4; // Other players and rooms have different codes.
+                            pong[20] = (byte)(mode == 4 ? 2 : 1);
+                            await mock.SendAsync(pong, pong.Length, r.RemoteEndPoint);
+                        }
                     }
                     else if (type == 8) Interlocked.Increment(ref leaves);
                 }
@@ -1899,13 +1908,15 @@ static class Program
                 mode = 0;
                 Check(await PrivatePlay.AskLobbyRoomAsync("E2ABC-DEFGN", "tok", tries: 1, waitMs: 500) == PrivatePlay.LobbyAnswer.Empty, "lobby room check: empty code reports Empty");
                 mode = 1;
-                Check(await PrivatePlay.AskLobbyRoomAsync("E2ABC-DEFGN", "tok", tries: 1, waitMs: 500) == PrivatePlay.LobbyAnswer.Found, "lobby room check: active code reports Found");
+                Check(await PrivatePlay.AskLobbyRoomAsync("E2ABC-DEFGN", "tok", tries: 1, waitMs: 500) == PrivatePlay.LobbyAnswer.Found, "lobby room check: active v2 host reports Found");
+                mode = 4;
+                Check(await PrivatePlay.AskLobbyRoomAsync("E2ABC-DEFGN", "tok", tries: 1, waitMs: 500) == PrivatePlay.LobbyAnswer.Found, "lobby room check: active v3 host reports Found");
                 mode = 2;
                 Check(await PrivatePlay.AskLobbyRoomAsync("E2ABC-DEFGN", "", tries: 1, waitMs: 500) == PrivatePlay.LobbyAnswer.Unauthorized, "lobby room check: rejected ticket reports Unauthorized");
                 mode = 3;
                 Check(await PrivatePlay.AskLobbyRoomAsync("E2ABC-DEFGN", "tok", tries: 1, waitMs: 100) == PrivatePlay.LobbyAnswer.NoAnswer, "lobby room check: timeout is distinct from empty");
                 Check(await PrivatePlay.AskLobbyRoomAsync("E2ABC-DEFGZ", "tok", tries: 1, waitMs: 100) == PrivatePlay.LobbyAnswer.Empty, "lobby room check: invalid checksum is rejected locally");
-                Check(leaves >= 2, "lobby room check: sends T_LEAVE after checking (" + leaves + ")");
+                Check(leaves >= 4, "lobby room check: sends T_LEAVE after checking (" + leaves + ")");
             }
             finally
             {
