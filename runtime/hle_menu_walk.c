@@ -45,7 +45,7 @@ static u32 r32(u64 a) { return *P(u32, a); }
 static void w64(u64 a, u64 v) { *PW(u64, a) = v; }
 static void w32(u64 a, u32 v) { *PW(u32, a) = v; }
 
-enum { A = 1 << 0, B = 1 << 1, PLUS = 1 << 10, CORNER = 1 << 16 };
+enum { A = 1 << 0, B = 1 << 1, PLUS = 1 << 10, CORNER = 1 << 16, NET_WAIT_MS = 25000 };
 typedef struct Press { u32 key; u16 wait, hold; } Press;
 
 static const Press TITLE[]    = {{A | PLUS, 200, 220}, {0, 0, 0}};
@@ -325,6 +325,16 @@ static void walk_frame_end(Cpu *c, const u64 args[8], void *unused) {
         InterlockedExchange(&waiting_host, 0);
         if (!main_since) main_since = t;
         if (to_menu || swap_waiting() || mod_share_session_on()) return;
+        /* A game that takes over from another is in the lobby only once that one has closed, a second or more after its turn came.
+         * Local Wireless entered before that is the game's "no network" error (2124-0300). */
+        static u64 net_wait;
+        if (net_configured() && !net_local_ip()) {
+            if (!net_wait) net_wait = t;
+            if (t - net_wait < NET_WAIT_MS) return;
+        } else if (net_wait) {
+            fprintf(stderr, "[walk] in the lobby after %llu ms\n", (unsigned long long)(t - net_wait));
+            net_wait = 0;
+        }
         int idle = !r32(layer + 0x30) && !*P(u8, layer + 0x8c) && !r64(queue + 0x10);
         if (idle && t - main_since >= 250 && (!sent_local_at || t - sent_local_at >= 1000)) {
             if (local_tries >= 2) {
